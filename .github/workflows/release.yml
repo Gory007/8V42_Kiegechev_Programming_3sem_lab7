@@ -1,0 +1,105 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: bayan-windows.zip
+          - os: ubuntu-latest
+            artifact: bayan-linux.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # -------- Linux: ставим Boost из apt --------
+      - name: Install deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make libboost-all-dev
+
+      # -------- Windows: ставим Boost через vcpkg --------
+      - name: Setup vcpkg (Windows)
+        if: runner.os == 'Windows'
+        uses: lukka/run-vcpkg@v11
+
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          cmake -S . -B build
+          -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: cmake --build build --config Release --parallel
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cmake --build build --config Release --parallel
+
+      # Пакуем в папку bayan/ (внутри: бинарник + test/)
+      - name: Prepare package folder bayan/ (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf bayan
+          mkdir -p bayan
+          cp -f build/bayan bayan/bayan
+          chmod +x bayan/bayan
+          cp -r test bayan/test
+
+      - name: Prepare package folder bayan/ (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force bayan -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path bayan | Out-Null
+          Copy-Item -Force -Path "build/Release/bayan.exe" -Destination "bayan/bayan.exe"
+          Copy-Item -Recurse -Force -Path "test" -Destination "bayan/test"
+
+      - name: Create archive (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf ${{ matrix.artifact }} bayan
+
+      - name: Create archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Force -Path "bayan" -DestinationPath "${{ matrix.artifact }}"
+
+      - name: Upload artifact (for release job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Publish GitHub Release (attach archives)
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            **/bayan-windows.zip
+            **/bayan-linux.tar.gz
