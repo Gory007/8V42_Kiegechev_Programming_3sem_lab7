@@ -31,7 +31,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake g++ make libboost-all-dev
-      # libboost-all-dev ставит Boost dev-пакеты, включая filesystem/program_options/regex. [web:64]
 
       # ---------- Windows deps ----------
       - name: Install deps (Windows)
@@ -39,7 +38,6 @@ jobs:
         shell: pwsh
         run: |
           choco install -y boost-msvc-14.3
-      # boost-msvc-14.3 — готовые Boost headers+libs под MSVC 14.3 (VS 2022). [web:102]
 
       # ---------- Configure + build ----------
       - name: Configure (Linux)
@@ -52,7 +50,22 @@ jobs:
 
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        run: cmake -S . -B build
+        shell: pwsh
+        run: |
+          # Находим установленный Boost в C:\local\boost_*
+          $boostDir = (Get-ChildItem "C:\local" -Directory -Filter "boost_*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $env:BOOST_ROOT = $boostDir
+          $env:BOOST_INCLUDEDIR = $boostDir
+          $env:BOOST_LIBRARYDIR = Join-Path $boostDir "lib64-msvc-14.3"
+
+          cmake -S . -B build `
+            -DBOOST_ROOT="$env:BOOST_ROOT" `
+            -DBOOST_INCLUDEDIR="$env:BOOST_INCLUDEDIR" `
+            -DBOOST_LIBRARYDIR="$env:BOOST_LIBRARYDIR" `
+            -DBoost_USE_STATIC_LIBS=ON `
+            -DBoost_USE_RELEASE_LIBS=ON `
+            -DBoost_USE_DEBUG_LIBS=OFF
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
@@ -96,12 +109,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Download artifacts
+      - name: Download artifacts (merge)
         uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: bayan-*
+          merge-multiple: true
 
       - name: Publish GitHub Release (attach archives)
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            **/bayan-windows.zip
-            **/bayan-linux.tar.gz
+            dist/bayan-windows.zip
+            dist/bayan-linux.tar.gz
