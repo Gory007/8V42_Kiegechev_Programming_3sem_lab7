@@ -25,38 +25,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # -------- Linux: ставим Boost из apt --------
+      # ---------- Linux deps ----------
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake g++ make libboost-all-dev
+      # libboost-all-dev ставит Boost dev-пакеты, включая filesystem/program_options/regex. [web:64]
 
-      # -------- Windows: ставим Boost через vcpkg --------
-      - name: Setup vcpkg (Windows)
+      # ---------- Windows deps ----------
+      - name: Install deps (Windows)
         if: runner.os == 'Windows'
-        uses: lukka/run-vcpkg@v11
+        shell: pwsh
+        run: |
+          choco install -y boost-msvc-14.3
+      # boost-msvc-14.3 — готовые Boost headers+libs под MSVC 14.3 (VS 2022). [web:102]
 
+      # ---------- Configure + build ----------
       - name: Configure (Linux)
         if: runner.os == 'Linux'
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
-      - name: Configure (Windows)
-        if: runner.os == 'Windows'
-        run: >
-          cmake -S . -B build
-          -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake"
-          -DVCPKG_TARGET_TRIPLET=x64-windows
-
       - name: Build (Linux)
         if: runner.os == 'Linux'
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: cmake --build build --config Release --parallel
 
-      # Пакуем в папку bayan/ (внутри: бинарник + test/)
+      # ---------- Package: folder bayan/ contains binary + test/ ----------
       - name: Prepare package folder bayan/ (Linux)
         if: runner.os == 'Linux'
         run: |
