@@ -17,6 +17,11 @@
 namespace bayan {
 namespace fs = boost::filesystem;
 
+/*
+ * Преобразует массив байтов в hex-строку.
+ * Используется, чтобы привести бинарный хэш к удобному виду для сравнения/ключей в map.
+ * На вход: указатель на данные и количество байт.
+ */
 static std::string bytes_to_hex(const unsigned char* data, std::size_t n) {
     std::ostringstream oss;
     oss << std::hex << std::setfill('0');
@@ -26,6 +31,11 @@ static std::string bytes_to_hex(const unsigned char* data, std::size_t n) {
     return oss.str();
 }
 
+
+/*
+ * Считает CRC32 для блока фиксированного размера.
+ * Возвращает hex-строку из 8 символов (32 бита), которая используется как "отпечаток" блока.
+ */
 static std::string hash_block_crc32(const std::vector<char>& block) {
     boost::crc_32_type crc;
     crc.process_bytes(block.data(), block.size());
@@ -34,12 +44,18 @@ static std::string hash_block_crc32(const std::vector<char>& block) {
     return oss.str();
 }
 
+
+/*
+ * Считает MD5 для блока фиксированного размера.
+ * Возвращает hex-строку из 32 символов.
+ */
 static std::string hash_block_md5(const std::vector<char>& block) {
     boost::uuids::detail::md5 md5;
     md5.process_bytes(block.data(), block.size());
     boost::uuids::detail::md5::digest_type digest;
     md5.get_digest(digest);
 
+    // digest хранится как 4 x 32-bit слова; перекладываем в 16 байт.
     unsigned char bytes[16];
     for (int i = 0; i < 4; ++i) {
         const auto w = static_cast<std::uint32_t>(digest[i]);
@@ -51,6 +67,10 @@ static std::string hash_block_md5(const std::vector<char>& block) {
     return bytes_to_hex(bytes, 16);
 }
 
+/*
+ * Конвертирует wildcard-маску (* и ?) в regex-строку.
+ * Нужна для поддержки масок наподобие "*.txt" или "file??.bin".
+ */
 static std::string wildcard_to_regex(const std::string& mask_lc) {
     // Преобразование маски вида *.txt, file??.bin в regex.
     std::string r;
@@ -73,6 +93,12 @@ static std::string wildcard_to_regex(const std::string& mask_lc) {
     return r;
 }
 
+/*
+ * Проверяет, подходит ли имя файла под список масок (без учета регистра).
+ * - Если масок нет, принимаем все файлы.
+ * - Если маска без '*'/'?' — сравнение по точному совпадению имени.
+ * - Если есть wildcard — используем regex.
+ */
 static bool match_masks_case_insensitive(const fs::path& p, const std::vector<std::string>& masks) {
     if (masks.empty()) return true;
 
@@ -102,6 +128,12 @@ static bool match_masks_case_insensitive(const fs::path& p, const std::vector<st
     return false;
 }
 
+
+/*
+ * Приводит путь к абсолютному и нормализованному виду.
+ * weakly_canonical старается "почистить" .. и . даже если часть пути отсутствует.
+ * Нужна, чтобы корректно сравнивать пути при проверке исключений.
+ */
 static fs::path abs_norm(const fs::path& p) {
     boost::system::error_code ec;
     auto ap = fs::absolute(p, ec);
@@ -111,6 +143,11 @@ static fs::path abs_norm(const fs::path& p) {
     return cp;
 }
 
+
+/*
+ * Проверяет, находится ли target "внутри" dir (по компонентам пути).
+ * Используется для исключения директорий: если файл/папка лежит под исключённой, её пропускаем.
+ */
 static bool is_under_dir(const fs::path& target, const fs::path& dir) {
     // target начинается с dir по компонентам пути
     auto t = target;
@@ -133,6 +170,11 @@ struct FileEntry {
     // Кэш хешей блоков: block_index -> hash
     std::vector<std::string> hashes;
 
+    /*
+     * Возвращает хэш конкретного блока файла (block_index), используя кэш.
+     * Ключевое для "бережного" I/O: блок читается с диска только если он реально нужен
+     * (когда дошли до сравнения и предыдущие блоки совпали).
+     */
     std::string get_block_hash(std::size_t block_index, std::size_t block_size, HashType ht) {
         if (block_index < hashes.size() && !hashes[block_index].empty()) {
             return hashes[block_index];
@@ -151,6 +193,7 @@ struct FileEntry {
 
         in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
 
+        // Читаем block_size байт; если не хватает.
         std::vector<char> buf(block_size, 0);
         in.read(buf.data(), static_cast<std::streamsize>(block_size));
         const std::streamsize got = in.gcount();
@@ -163,6 +206,16 @@ struct FileEntry {
     }
 };
 
+
+/*
+ * Собирает список файлов для сравнения, учитывая параметры:
+ * - include_dirs / exclude_dirs
+ * - scan_level (0 = без вложенных)
+ * - min_size
+ * - masks (без учёта регистра)
+ *
+ * Возвращает список FileEntry, где заранее посчитаны размер и количество блоков.
+ */
 static std::vector<FileEntry> collect_files(const Options& opt) {
     std::vector<FileEntry> out;
 
@@ -246,6 +299,13 @@ static std::vector<FileEntry> collect_files(const Options& opt) {
     return out;
 }
 
+/*
+ * Основная функция утилиты:
+ * 1) собирает список файлов по заданным параметрам;
+ * 2) группирует по размеру (разные размеры => точно не дубликаты);
+ * 3) внутри каждой группы размера сравнивает файлы по блокам, читая блоки "по необходимости";
+ * 4) печатает группы одинаковых файлов в требуемом формате.
+ */
 int run(const Options& opt) {
     if (opt.include_dirs.empty()) return 1;
     if (opt.block_size == 0) return 1;
